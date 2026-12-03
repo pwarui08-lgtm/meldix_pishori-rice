@@ -1,0 +1,25 @@
+import dotenv from 'dotenv'
+import fs from 'node:fs'
+import pg from 'pg'
+import { fileURLToPath } from 'node:url'
+
+dotenv.config({ path: fileURLToPath(new URL('../.env', import.meta.url)) })
+
+if (!process.env.DATABASE_URL) {
+  throw new Error('DATABASE_URL must be configured before the API can start.')
+}
+
+export const pool = new pg.Pool({
+  connectionString: process.env.DATABASE_URL,
+  ssl: process.env.DATABASE_SSL_CA
+    ? { ca: fs.readFileSync(process.env.DATABASE_SSL_CA, 'utf8'), rejectUnauthorized: true }
+    : { rejectUnauthorized: false },
+})
+
+pool.on('error', (error) => {
+  console.error('Unexpected PostgreSQL pool error:', error.code || 'unknown')
+})
+
+export function getDatabaseMode() {
+  return 'postgresql'
+}
