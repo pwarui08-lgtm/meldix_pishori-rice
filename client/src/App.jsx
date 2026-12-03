@@ -26,6 +26,17 @@ const paymentReturnParams = typeof window !== 'undefined' && window.location.pat
   ? new URLSearchParams(window.location.search)
   : null
 
+// crypto.randomUUID only exists on https or localhost. This also works on plain http (for example when
+// testing from a phone on your home network), and still makes a valid version-4 id the server accepts.
+function newUuid() {
+  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID()
+  const bytes = crypto.getRandomValues(new Uint8Array(16))
+  bytes[6] = (bytes[6] & 0x0f) | 0x40
+  bytes[8] = (bytes[8] & 0x3f) | 0x80
+  const hex = [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+}
+
 const format = (amount) => `KSh ${Number(amount).toLocaleString('en-KE')}`
 const currentYear = new Date().getFullYear()
 
@@ -414,7 +425,7 @@ function App() {
     }
     const fingerprint = JSON.stringify(orderPayload)
     if (!submissionKey.current || submissionKey.current.fingerprint !== fingerprint) {
-      submissionKey.current = { fingerprint, key: crypto.randomUUID() }
+      submissionKey.current = { fingerprint, key: newUuid() }
     }
     try {
       const response = await fetch('/api/orders', {

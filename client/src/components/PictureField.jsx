@@ -9,7 +9,11 @@ async function preparePicture(file) {
   if (!file.type.startsWith('image/')) throw new Error('Please choose a picture file (JPG, PNG or WebP).')
   let bitmap
   try {
-    bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' })
+    try {
+      bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' })
+    } catch {
+      bitmap = await createImageBitmap(file) // some browsers reject the option; the picture itself may be fine
+    }
   } catch {
     throw new Error('This picture could not be read. Please choose a JPG, PNG or WebP picture.')
   }

@@ -52,7 +52,7 @@ async function startServer() {
   try {
     await runMigrations()
   } catch (error) {
-    console.error('Database setup (products and settings tables) failed:', error.code || error.name || 'unknown', '-', error.message)
+    console.error('Database setup (products, pictures and stock tables) failed:', error.code || error.name || 'unknown', '-', error.message)
     await pool.end()
     process.exitCode = 1
     return
