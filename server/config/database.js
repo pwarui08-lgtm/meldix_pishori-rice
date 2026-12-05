@@ -9,8 +9,13 @@ if (!process.env.DATABASE_URL) {
   throw new Error('DATABASE_URL must be configured before the API can start.')
 }
 
+// A serverless function can run in many copies at once, so each copy keeps only a few, short-lived connections.
+const onVercel = Boolean(process.env.VERCEL)
+
 export const pool = new pg.Pool({
   connectionString: process.env.DATABASE_URL,
+  max: Number(process.env.DATABASE_POOL_MAX) || (onVercel ? 3 : 10),
+  ...(onVercel ? { idleTimeoutMillis: 5000 } : {}),
   ssl: process.env.DATABASE_SSL_CA
     ? { ca: fs.readFileSync(process.env.DATABASE_SSL_CA, 'utf8'), rejectUnauthorized: true }
     : { rejectUnauthorized: false },

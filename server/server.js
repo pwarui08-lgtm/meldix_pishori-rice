@@ -10,8 +10,17 @@ import { runMigrations } from './config/migrate.js'
 
 const app = express()
 const port = process.env.PORT || 5000
+// On Vercel the app runs as a serverless function: it must not open its own port or exit the process.
+const onVercel = Boolean(process.env.VERCEL)
 app.use(cors({ origin: process.env.CLIENT_ORIGIN || 'http://localhost:5173' }))
 app.use(express.json({ limit: '2mb' }))
+
+// Nothing from the API (orders, customer details, admin data) may ever be stored by a CDN or browser cache.
+// The one exception, uploaded pictures, sets its own long-lived cache header in its route.
+app.use('/api', (request, response, next) => {
+  response.set('Cache-Control', 'no-store')
+  next()
+})
 
 app.get('/api/health', async (request, response) => {
   try {
@@ -22,6 +31,31 @@ app.get('/api/health', async (request, response) => {
     return response.status(503).json({ ok: false, error: 'Database is unavailable' })
   }
 })
+
+// Serverless only: create or check the database tables once per running instance, before the first real request.
+// Concurrent requests share one attempt; a failed attempt is retried by the next request.
+let setup
+function ensureSetup() {
+  if (!setup) {
+    setup = runMigrations().catch((error) => {
+      setup = undefined
+      throw error
+    })
+  }
+  return setup
+}
+if (onVercel) {
+  app.use('/api', async (request, response, next) => {
+    try {
+      await ensureSetup()
+      next()
+    } catch (error) {
+      console.error('Database setup failed:', error.code || error.name || 'unknown', '-', error.message)
+      response.status(503).json({ error: 'The shop is temporarily unavailable. Please try again shortly.' })
+    }
+  })
+}
+
 app.use('/api', adminRoutes)
 app.use('/api', catalogRoutes)
 app.use('/api', imageRoutes)
@@ -82,4 +116,7 @@ async function startServer() {
   }
 }
 
-startServer()
+// Vercel runs the exported app itself. Everywhere else (your computer, a normal server) we start it ourselves.
+if (!onVercel) startServer()
+
+export default app
