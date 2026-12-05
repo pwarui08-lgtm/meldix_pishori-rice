@@ -1,5 +1,5 @@
 // "One deployment" tests: the Vercel function file, the routing rules in vercel.json and the package manifest.
-// Loads api/[...path].js exactly as Vercel does (a default-exported (req, res) handler, VERCEL=1, no port opened).
+// Loads api/index.js exactly as Vercel does (a default-exported (req, res) handler, VERCEL=1, no port opened).
 // REAL Express app + in-memory stand-in for PostgreSQL. Run from the project root: node server/test/routingSmoke.mjs
 import http from 'node:http'
 import fs from 'node:fs'
@@ -26,12 +26,22 @@ const call = async (base, m, p, body, headers = {}) => {
 }
 
 // ---------- 1. the function file ----------
-const apiFile = path.join(ROOT, 'api', '[...path].js')
-t('the catch-all function file exists', fs.existsSync(apiFile))
+const apiFile = path.join(ROOT, 'api', 'index.js')
+t('the API function file exists', fs.existsSync(apiFile))
 const mod = await import(new URL('file://' + apiFile).href)
 t('it default-exports a (request, response) handler', typeof mod.default === 'function' && mod.default.length === 2)
 
-const server = http.createServer(mod.default)
+// Simulate Vercel's rewrite exactly as written in vercel.json: /api/<path>?<query> -> /api?__path=<path>&<query>
+const vercelConfig = JSON.parse(fs.readFileSync(path.join(ROOT, 'vercel.json'), 'utf8'))
+const apiRewrite = vercelConfig.rewrites.find((x) => x.source === '/api/:path*')
+const rewriteLikeVercel = (url) => {
+  const [pathname, query = ''] = url.split('?')
+  const m = pathname.match(/^\/api(?:\/(.*))?$/)
+  if (!m || !apiRewrite) return url
+  const [destPath, destQuery] = apiRewrite.destination.split('?')
+  return `${destPath}?${destQuery.replace(':path*', m[1] ?? '')}${query ? '&' + query : ''}`
+}
+const server = http.createServer((req, res) => { req.url = rewriteLikeVercel(req.url); return mod.default(req, res) })
 await new Promise((r) => server.listen(0, r))
 const base = `http://localhost:${server.address().port}`
 
@@ -83,6 +93,9 @@ r = await call(base, 'GET', '/api/orders')
 t('admin routes still refuse a request with no token', r.s === 401)
 
 // ---------- 3. routing details ----------
+t('the rewrite sends multi-segment URLs to the one function', rewriteLikeVercel('/api/admin/login') === '/api?__path=admin/login' && rewriteLikeVercel('/api/payments/pesapal/ipn?OrderTrackingId=abc') === '/api?__path=payments/pesapal/ipn&OrderTrackingId=abc')
+r = await call(base, 'GET', '/api/payments/pesapal/ipn?OrderTrackingId=abcdefghij1234&OrderMerchantReference=x')
+t('query strings survive the rewrite (IPN reads them; unknown payment -> 404 from our code)', r.s === 404 && r.b?.status === 500, JSON.stringify(r))
 r = await call(base, 'GET', '/api/does-not-exist')
 t('an unknown /api path is a JSON 404, not an HTML page', r.s === 404 && r.b?.error === 'Not found', JSON.stringify(r))
 t('the 404 is never cached', r.h.get('cache-control') === 'no-store')
@@ -93,6 +106,14 @@ t('malformed JSON is a clean 400', bad.status === 400)
 const crossOrigin = await fetch(base + '/api/catalog', { headers: { Origin: 'https://evil.example' } })
 t('no CORS headers are sent (same-origin only)', crossOrigin.headers.get('access-control-allow-origin') === null)
 server.close()
+const plain = http.createServer(mod.default) // Vercel keeping the original URL instead of rewriting it
+await new Promise((r) => plain.listen(0, r))
+const plainBase = `http://localhost:${plain.address().port}`
+r = await call(plainBase, 'GET', '/api/catalog')
+t('also works when the request keeps its original URL (one segment)', r.s === 200 && r.b.products.length === 4)
+r = await call(plainBase, 'POST', '/api/admin/login', { password: 'test-admin-pass' })
+t('also works when the request keeps its original URL (two segments)', r.s === 200 && !!r.b.token)
+plain.close()
 
 // ---------- 4. missing configuration: friendly 503, nothing leaked, recovers when fixed ----------
 const probe = spawnSync(process.execPath, ['--input-type=module', '-e', `
@@ -112,11 +133,13 @@ t('and the reason is written to the logs for you', /DATABASE_URL must be configu
 const vercel = JSON.parse(fs.readFileSync(path.join(ROOT, 'vercel.json'), 'utf8'))
 t('vercel.json builds the Vite app into dist', vercel.framework === 'vite' && vercel.outputDirectory === 'dist' && vercel.buildCommand === 'npm run build')
 const fnKeys = Object.keys(vercel.functions || {})
-t('the configured function is the catch-all file that exists', fnKeys.length === 1 && fnKeys[0] === 'api/[...path].js' && fs.existsSync(path.join(ROOT, fnKeys[0])))
-const include = vercel.functions['api/[...path].js'].includeFiles
+// Vercel reads these keys as GLOBS ("[...path]" would mean "one of . p a t h"), so match them like a glob.
+t('every configured function pattern really matches the API function file', fnKeys.length === 1 && path.matchesGlob('api/index.js', fnKeys[0]) && fs.existsSync(path.join(ROOT, 'api', 'index.js')), fnKeys.join(','))
+const include = vercel.functions[fnKeys[0]].includeFiles
 const migrations = (fs.readFileSync(path.join(ROOT, 'server/config/migrate.js'), 'utf8').match(/MIGRATIONS\s*=\s*\[([^\]]*)\]/)?.[1] || '').match(/\d{3}_[a-z_]+\.sql/g) || []
 t('the SQL files the startup migration reads are bundled with the function', include === 'server/sql/**' && migrations.length === 3 && migrations.every((f) => fs.existsSync(path.join(ROOT, 'server/sql', f))), `${include} ${migrations}`)
 const spa = vercel.rewrites.find((x) => x.destination === '/index.html')
+for (const x of vercel.rewrites) if (x.destination === '/index.html') Object.assign(spa, x)
 const spaRe = new RegExp('^' + spa.source.replace(/^\/\(/, '/(') + '$')
 for (const p of ['/', '/admin', '/payment/status', '/product/grade-1', '/cart']) t(`site page ${p} falls back to index.html`, spaRe.test(p))
 for (const p of ['/api/catalog', '/api/admin/login', '/api/payments/pesapal/ipn', '/api/images/' + 'a'.repeat(64)]) t(`API path ${p} is NOT swallowed by the page fallback`, !spaRe.test(p))

@@ -12,7 +12,7 @@ https://your-site.vercel.app/api/...     -> the API (one serverless function)
 ## Project layout
 
 ```
-api/[...path].js   Vercel serverless function: receives every /api/* request
+api/index.js        Vercel serverless function: receives every /api/* request
 server/            The API code (Express app, routes, controllers, models, SQL, Pesapal client, tests)
 src/, public/      The React app (unchanged from the old client/ folder)
 index.html         Vite entry
@@ -26,7 +26,7 @@ How a request is routed (`vercel.json`):
 | URL | Served by |
 | --- | --- |
 | a real file (`/assets/...`, `/images/grade1.svg`, `/favicon.svg`) | Vercel's static hosting |
-| `/api/*` | the serverless function `api/[...path].js` |
+| `/api/*` | the serverless function `api/index.js` |
 | any other path (`/admin`, `/cart`, `/payment/status`) | `index.html` (the React app takes over) |
 
 ## Local development
