@@ -1,5 +1,5 @@
 {
-  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "$schema": "https://vercel.com/meldix-api/meldix-pishori-rice",
   "framework": "vite",
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
