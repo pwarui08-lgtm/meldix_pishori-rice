@@ -3,7 +3,15 @@ import fs from 'node:fs'
 import pg from 'pg'
 import { fileURLToPath } from 'node:url'
 
-dotenv.config({ path: fileURLToPath(new URL('../.env', import.meta.url)) })
+// Local development only: read the project's root .env (and the old server/.env if you still have one).
+// dotenv never overrides variables that already exist, so on Vercel the dashboard values always win.
+dotenv.config({
+  path: [
+    fileURLToPath(new URL('../../.env', import.meta.url)),
+    fileURLToPath(new URL('../.env', import.meta.url)),
+  ],
+  quiet: true,
+})
 
 if (!process.env.DATABASE_URL) {
   throw new Error('DATABASE_URL must be configured before the API can start.')

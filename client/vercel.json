@@ -1,9 +1,10 @@
 {
-  "$schema": "https://vercel.com/meldix-api/meldix-pishori-rice",
+  "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": "vite",
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "rewrites": [
+    { "source": "/api/:path*", "destination": "https://YOUR-BACKEND.vercel.app/api/:path*" },
     { "source": "/(.*)", "destination": "/index.html" }
   ]
 }

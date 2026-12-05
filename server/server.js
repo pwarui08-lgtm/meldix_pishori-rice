@@ -1,5 +1,4 @@
 import express from 'express'
-import cors from 'cors'
 import { getDatabaseMode, pool } from './config/database.js'
 import orderRoutes from './routes/orderRoutes.js'
 import paymentRoutes from './routes/paymentRoutes.js'
@@ -12,7 +11,8 @@ const app = express()
 const port = process.env.PORT || 5000
 // On Vercel the app runs as a serverless function: it must not open its own port or exit the process.
 const onVercel = Boolean(process.env.VERCEL)
-app.use(cors({ origin: process.env.CLIENT_ORIGIN || 'http://localhost:5173' }))
+// The website and the API are served from the same origin (one Vercel project), so no CORS headers are needed.
+app.disable('x-powered-by')
 app.use(express.json({ limit: '2mb' }))
 
 // Nothing from the API (orders, customer details, admin data) may ever be stored by a CDN or browser cache.
@@ -61,6 +61,11 @@ app.use('/api', catalogRoutes)
 app.use('/api', imageRoutes)
 app.use('/api', orderRoutes)
 app.use('/api', paymentRoutes)
+
+// Any /api path that matched no route above: a JSON 404 instead of Express's HTML page.
+app.use('/api', (request, response) => {
+  response.status(404).json({ error: 'Not found' })
+})
 
 app.use((error, request, response, next) => {
   if (error?.type === 'entity.parse.failed') {

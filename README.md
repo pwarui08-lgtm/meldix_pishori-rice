@@ -1,143 +1,144 @@
 # Meldix Pishori Rice
 
-Full-stack React/Vite storefront and Express API for Meldix Pishori Rice.
+One project, one website, one Vercel deployment: a React + Vite storefront and its API.
+The API runs as a Vercel serverless function on the **same address** as the website, so there is
+no second server, no CORS and no URL to keep in sync.
 
-## Requirements and setup
+```
+https://your-site.vercel.app/            -> the React app (static files from Vite)
+https://your-site.vercel.app/api/...     -> the API (one serverless function)
+```
 
-- Node.js 18 or later
-- PostgreSQL (the API requires the existing Supabase PostgreSQL database)
+## Project layout
 
-Install dependencies from the workspace root:
+```
+api/[...path].js   Vercel serverless function: receives every /api/* request
+server/            The API code (Express app, routes, controllers, models, SQL, Pesapal client, tests)
+src/, public/      The React app (unchanged from the old client/ folder)
+index.html         Vite entry
+vite.config.js     Vite config (dev server proxies /api to the local API on port 5000)
+vercel.json        Build output, function bundle, and routing rules
+.env.example       Every environment variable, documented
+```
 
-```powershell
+How a request is routed (`vercel.json`):
+
+| URL | Served by |
+| --- | --- |
+| a real file (`/assets/...`, `/images/grade1.svg`, `/favicon.svg`) | Vercel's static hosting |
+| `/api/*` | the serverless function `api/[...path].js` |
+| any other path (`/admin`, `/cart`, `/payment/status`) | `index.html` (the React app takes over) |
+
+## Local development
+
+Requirements: Node.js 22.
+
+```bash
 npm install
-npm install --prefix client
-npm install --prefix server
+cp .env.example .env      # then fill in DATABASE_URL, ADMIN_PASSWORD, JWT_SECRET
+npm run dev               # API on :5000 + website on http://localhost:5173
 ```
 
-Copy `server/.env.example` to `server/.env` and set `DATABASE_URL`, a unique
-`ADMIN_PASSWORD`, and a random `JWT_SECRET` of at least 32 characters. Keep
-secrets out of source control. Configure `CLIENT_ORIGIN` to the deployed
-frontend origin outside local development.
+`npm run dev` starts both halves; the website proxies `/api` to the local API, which behaves exactly
+like the deployed function. Other commands:
 
-The API reads `server/.env` explicitly and refuses to start without
-`DATABASE_URL` or a successful PostgreSQL connection. It does not fall back to
-local order storage. PostgreSQL TLS certificate verification is disabled for
-compatibility unless `DATABASE_SSL_CA` points to the Supabase CA bundle; set
-that variable to enable certificate verification.
+| Command | What it does |
+| --- | --- |
+| `npm run build` | Builds the website into `dist/` (what Vercel runs) |
+| `npm test` | All backend tests (no real database or Pesapal needed) |
+| `npm run lint` | oxlint |
+| `npm run db:check` | Connects to PostgreSQL with `DATABASE_URL` and prints the time |
+| `npm run supabase:check` | Checks the Supabase REST key (optional) |
+| `npm run pesapal:register-ipn -- <url>` | One-time Pesapal IPN registration |
 
-## Run and build
+## Deploying to Vercel (one project)
 
-```powershell
-npm run dev
-npm run build
-```
+1. Push this project to GitHub (the repository root is the project root; there is no `client/` or `server/` sub-project any more).
+2. Vercel -> **Add New -> Project** -> import the repository. Vercel detects **Vite**; leave the root directory empty. Build settings come from `vercel.json`.
+3. Before the first deploy, add the environment variables below (Settings -> Environment Variables), for **Production** (and Preview if you use it).
+4. Deploy. Open the URL: the shop is at `/`, the admin page is reached from the site as before, and `https://<your-url>/api/health` should answer `{"ok":true,"database":"postgresql"}`.
 
-The Vite development server runs on `http://localhost:5173`, proxies `/api` to
-the Express API on port 5000, and preserves the existing storefront branding.
+| Variable | Required | Notes |
+| --- | --- | --- |
+| `DATABASE_URL` | yes | Supabase **pooler** connection string. Transaction pooler (port 6543) is recommended for serverless. Never the direct `db.<ref>.supabase.co` host (IPv6 only). |
+| `ADMIN_PASSWORD` | yes | Admin login password. |
+| `JWT_SECRET` | yes | 32+ random characters. Signs admin sessions. |
+| `PESAPAL_CONSUMER_KEY`, `PESAPAL_CONSUMER_SECRET`, `PESAPAL_API_URL`, `PESAPAL_IPN_ID`, `PESAPAL_CALLBACK_URL` | for online payment | See "Pesapal payments". Without them checkout still saves orders and the site says online payment is not available yet. |
+| `PESAPAL_CANCELLATION_URL` | no | Defaults to the callback URL plus `?cancelled=1`. |
+| `DATABASE_POOL_MAX`, `DATABASE_SSL_CA` | no | Pool size per running copy (default 3 on Vercel); CA bundle for verified TLS. |
+
+`SUPABASE_URL` / `SUPABASE_SECRET_KEY` are only needed for `npm run supabase:check` on your own computer.
+Environment variable changes take effect on the **next deployment** (Deployments -> Redeploy).
+
+Database tables are created automatically (idempotently) the first time each running copy of the API
+handles a request, using `server/sql/002`-`004`. Existing orders, products, pictures and stock are never
+dropped or reset. `server/sql/001_payments.sql` is run once by hand in the Supabase SQL editor (see below).
 
 ## Database and orders
 
-The API uses the existing `orders` table and does not create, truncate, or drop
-tables. Its columns must match the existing schema:
+The API uses the existing `orders` table and never drops or truncates tables. Columns:
+`id TEXT PRIMARY KEY`, `customer JSONB`, `items JSONB`, `subtotal NUMERIC`, `delivery_fee NUMERIC`,
+`total NUMERIC`, `payment_status TEXT`, `order_status TEXT`, `created_at TIMESTAMPTZ`.
 
-`id TEXT PRIMARY KEY`, `customer JSONB`, `items JSONB`, `subtotal NUMERIC`,
-`delivery_fee NUMERIC`, `total NUMERIC`, `payment_status TEXT`,
-`order_status TEXT`, and `created_at TIMESTAMPTZ`.
+The server validates customer fields and product IDs and recalculates prices, delivery fees and totals
+from the database; prices sent by the browser are ignored. An order is reported successful only after
+PostgreSQL returns the inserted row, and a per-checkout idempotency key makes retries safe. Listing
+orders, order status updates and catalogue/fee editing require the admin token.
 
-The server validates customer fields and product IDs, recalculates product
-prices, delivery fees, and totals, then explicitly serializes both JSONB
-parameters. An order is returned as successful only after PostgreSQL returns
-the inserted row. A per-checkout idempotency key makes retries safe.
-`GET /api/orders`, `GET /api/orders/:id`, order status updates, and settings
-endpoints require admin authentication.
+## Admin
 
-Product prices and delivery fees are currently defined in the storefront and
-the server order validator; update both when the catalog changes.
-The admin product editor currently changes only the browser's in-memory
-catalog; it is not a persistent product-management feature. The settings API
-continues to use `server/data.json`, not a PostgreSQL settings table.
-
-## Admin and payments
-
-The admin login endpoint issues an expiring HMAC-signed bearer token after
-checking the server-only `ADMIN_PASSWORD`. The browser keeps it in
-`sessionStorage`; no password or admin access decision is embedded in the
-frontend.
-
-Pesapal is not operational: checkout creation and callback verification return
-`501`, and payment status remains pending until verified. The storefront
-therefore submits an order rather than claiming to charge a customer.
-Configure real Pesapal credentials, public callback URLs, and verified
-notification handling before enabling online payment.
+`POST /api/admin/login` checks the server-only `ADMIN_PASSWORD` and returns an 8-hour HMAC-signed bearer
+token, kept by the browser in `sessionStorage`. No password or admin decision lives in the frontend.
+API responses are sent with `Cache-Control: no-store` (except product pictures, which are immutable).
 
 ## Products, prices and delivery fees
 
-Products, prices, stock, visibility and delivery fees live in the database (tables
-`products` and `site_settings`) and are edited from the Admin page. The server creates
-these tables and adds the four starting products the first time it starts
-(`server/sql/002_catalog.sql`; safe to run again). Customers see changes immediately, and
-the server always charges the current database price; prices sent by the browser are ignored.
-`server/data.json` is no longer used.
-
-Tests (no real database needed): `node test/catalogSmoke.mjs` from the `server` folder.
+Stored in the `products` and `site_settings` tables and edited on the Admin page. The four starting
+products are added once, the first time the tables are created.
 
 ## Pesapal payments
 
-Flow: the customer submits an order (saved as `pending`), then clicks **Pay now**.
-The server creates a Pesapal checkout for the amount stored in the database, and the
-customer pays on Pesapal's page. Pesapal sends the customer back to
-`/payment/status` and also calls our IPN URL. In both cases the server asks Pesapal
-for the real status (`GetTransactionStatus`) and only marks an order `paid` when
-Pesapal reports COMPLETED with the matching reference, amount and currency (KES).
-Nothing the browser sends can mark an order paid.
+Flow: the customer submits an order (saved as `pending`), then clicks **Pay now**. The server creates a
+Pesapal checkout for the amount stored in the database. Pesapal returns the customer to `/payment/status`
+and also calls the IPN URL; in both cases the server asks Pesapal for the real status and only marks an
+order `paid` for a COMPLETED payment with the matching reference, amount and currency (KES). Nothing the
+browser sends can mark an order paid.
 
 Setup (sandbox first):
 
 1. Run `server/sql/001_payments.sql` once in the Supabase SQL editor.
-2. Put the Pesapal consumer key and secret in `server/.env` (see `server/.env.example`).
-3. Register the IPN URL once: `node scripts/registerPesapalIpn.js https://<public-url>/api/payments/pesapal/ipn`
-   (from the `server` folder), and add the printed `PESAPAL_IPN_ID` to `server/.env`.
-   Pesapal cannot reach `localhost`; use your hosted address or a tunnel for IPN. The
-   return-page check works on localhost without it.
-4. Switch `PESAPAL_API_URL` and the keys to live values only after sandbox testing.
-
-Tests (simulated Pesapal and in-memory database; they do not contact Pesapal or Supabase):
-`node test/apiSmoke.mjs` and `node test/paymentSmoke.mjs` from the `server` folder.
+2. Set `PESAPAL_CONSUMER_KEY`, `PESAPAL_CONSUMER_SECRET` and `PESAPAL_API_URL` in Vercel.
+3. Set `PESAPAL_CALLBACK_URL` to `https://<your-url>/payment/status`.
+4. Register the IPN URL once from your computer (with `.env` holding the same Pesapal key/secret):
+   `npm run pesapal:register-ipn -- https://<your-url>/api/payments/pesapal/ipn`
+   Add the printed `PESAPAL_IPN_ID` to Vercel and redeploy.
+5. Switch to the live API URL and live keys only after sandbox testing.
 
 ## Product pictures
 
-On the Admin page each product has a **Picture** chooser: pick one of the four built-in pictures,
-or press **Upload your own picture**. The browser shrinks the photo (longest side 1000 px, JPEG) before
-sending it, so large phone photos are fine. Uploaded pictures are stored in the `product_images` table
-(created automatically at startup by `server/sql/003_product_images.sql`) and shown at
-`/api/images/<id>`. Only JPG, PNG and WebP are accepted (checked by their real bytes), up to 2 MB, and
-only the signed-in admin can upload. Uploading only changes the draft; press **Save** on the product
-to put the picture on the website. Pictures that are no longer used are kept (they are small), so old
-orders and product history never lose their image.
-
-Tests: `node test/imageSmoke.mjs` from the `server` folder.
+On the Admin page each product has a **Picture** chooser: one of the four built-in pictures, or an upload.
+The browser shrinks photos before sending. Uploads are stored in `product_images` and served at
+`/api/images/<id>`. Only JPG, PNG and WebP (checked by their real bytes), up to 2 MB, admin only.
+Pressing **Save** on the product puts the picture on the website. Note: Vercel limits request bodies to
+about 4.5 MB, comfortably above this 2 MB cap.
 
 ## Stock levels (kg)
 
-Each product has a **Stock (kg)** number, edited on the Admin page. Customers can only order what is
-in stock: the product page shows how many kg are available, the quantity box stops at that number,
-and the server refuses an order for more (it says how much is left). Less than 1 kg left counts as
-out of stock, because the smallest order is 1 kg.
+Each product has a **Stock (kg)** number. Customers can only order what is in stock; less than 1 kg
+counts as out of stock. Placing an order takes its kilograms out of stock in the same database
+transaction that saves it, so two customers can never get the same last kilogram. Retrying a checkout
+never takes stock twice; cancelling an order returns its kg once; reopening it takes them again (refused
+if there is not enough). Saving a product only changes stock if a new number was typed.
 
-- Placing an order takes its kilograms out of stock in the same database transaction that saves the
-  order, using a single check-and-subtract statement, so two customers can never get the same last kg.
-  If any item in an order is short, nothing is saved and no stock is used.
-- Retrying the same checkout never takes stock twice.
-- Setting an order to **cancelled** puts its kg back (once). Reopening a cancelled order takes them
-  again, and is refused if there is no longer enough stock. Orders placed before stock counting was
-  added never change the count.
-- Saving a product only changes its stock if you typed a new number in the Stock box, so editing a
-  price can never undo sales made while the page was open.
-- Unpaid orders keep their kg reserved until they are cancelled.
+## Tests
 
-The server adds the `stock_kg` column and a small `stock_holds` table at startup
-(`server/sql/004_stock_levels.sql`). Existing products start at 0 kg (shown as out of stock) until you
-enter their real stock. The old `in_stock` column is no longer used.
+`npm test` runs seven suites against the real Express app with an in-memory stand-in for PostgreSQL
+(and a simulated Pesapal): `apiSmoke`, `catalogSmoke`, `imageSmoke`, `paymentSmoke`, `stockSmoke`,
+`vercelSmoke` and `routingSmoke` (the one-deployment routing and function-entry checks).
 
-Tests: `node test/stockSmoke.mjs` from the `server` folder.
+## Security notes
+
+- Never commit `.env`; it is git-ignored. Rotate any secret that was ever shared (zip files, chat, screenshots).
+- PostgreSQL TLS certificate verification is relaxed by default for compatibility with the Supabase
+  pooler. To enforce it, add the Supabase CA certificate file to the project and set `DATABASE_SSL_CA`
+  to its path (and make sure the file is bundled with the function via `functions.includeFiles` in `vercel.json`).

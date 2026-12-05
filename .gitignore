@@ -65,3 +65,8 @@ gcm-diagnose.log
 .vite/
 .eslintcache
 *.tsbuildinfo
+
+# Vite / editor leftovers (carried over from the old client/ folder)
+dist-ssr/
+*.local
+.vercel
